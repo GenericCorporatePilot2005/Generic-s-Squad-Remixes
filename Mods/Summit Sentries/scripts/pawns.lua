@@ -59,7 +59,8 @@ Nico_SS_Science_Mech = ScienceMech:new{
 	Flying = true,
 	DefaultTeam = TEAM_PLAYER,
 	ImpactMaterial = IMPACT_METAL,
-	Massive = true
+	Massive = true,
+	LargeShield = true,
 }
 AddPawn("Nico_SS_Science_Mech")
 
@@ -77,13 +78,50 @@ traitReplace:add{
 	desc_text = "Stored Damage in this Mech's Absorbent Shields is turned into Healing.",
 }
 
-AbsorbShield.events.onPawnIsAbsorbShielded:subscribe(function(mission, pawn, isAbsorbShielded, shieldType, data)
-	local id = pawn:GetId()
+local function SummitGuardFlip(mission, pawn, isAbsorbantShield, shieldType, data)
+	if not pawn then return end
 	if pawn:GetType() ~= "Nico_SS_Charge_Mech" then return end
-	if isAbsorbShielded and shieldType == 3 then
-		if data.damage > 0 then
-			data.damage = -data.damage
+
+	local id = pawn:GetId()
+	local currentType, currentData = AbsorbShield:getShield(id)
+	shieldType = shieldType or currentType
+	data = data or currentData
+
+	if shieldType == 3 and data and (data.damage or 0) > 0 then
+		data.damage = -data.damage
+		if Board and Board:IsValid(pawn:GetSpace()) then
 			Board:Ping(pawn:GetSpace(), GL_Color(227, 100, 210))
 		end
 	end
+end
+
+AbsorbShield.events.onPawnIsAbsorbantShield:subscribe(SummitGuardFlip)
+
+modApi.events.onModsLoaded:subscribe(function()
+	modapiext:addPawnDamagedHook(function(mission, pawn, damageTaken)
+		SummitGuardFlip(mission, pawn)
+	end)
+
+	modApi:addNextTurnHook(function(mission)
+		if not (GAME and GAME.as_Active and Board) then return end
+		for id, _ in pairs(GAME.as_Active) do
+			local pawn = Board:GetPawn(id)
+			if pawn then
+				SummitGuardFlip(mission, pawn)
+			end
+		end
+	end)
+
+	modApi:addMissionUpdateHook(function(mission)
+		if not (GAME and GAME.as_Active and Board) then return end
+		if Board:GetBusyState() > 0 then return end
+		for id, data in pairs(GAME.as_Active) do
+			if data and data.state == "shielded" and (data.damage or 0) > 0 then
+				local pawn = Board:GetPawn(id)
+				if pawn then
+					SummitGuardFlip(mission, pawn, true, 3, data)
+				end
+			end
+		end
+	end)
 end)

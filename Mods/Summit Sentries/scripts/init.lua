@@ -13,7 +13,7 @@ local mod = {
 
 function mod:init()
 	--require(mod.scriptPath.."libs/boardEvents")
-	--require(mod.scriptPath.."libs/absorbShield/absorbShieldIcon")
+	require(mod.scriptPath.."libs/absorbShield/absorbShieldIcon")--this seems to be needed on the init I gotta fix that :/
 	--require(mod.scriptPath.."libs/traitReplace")
 	
 	require(mod.scriptPath.."assets")

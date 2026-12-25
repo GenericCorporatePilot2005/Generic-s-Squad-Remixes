@@ -1,9 +1,11 @@
--- absorbShield.lua
+-- absorbShield.lua V:0.0.4
 local AbsorbShield = {}
 AbsorbShield.events = AbsorbShield.events or {}
-AbsorbShield.events.onPawnIsAbsorbShielded = Event()
-local processedUnits = {} --THIS IS USED FOR onPawnIsAbsorbShielded
-local currentHoveredShieldPawnId = nil
+AbsorbShield.events.onPawnIsAbsorbantShield = Event()
+local processedUnits = {} --THIS IS USED FOR onPawnIsAbsorbantShield
+--local currentHoveredShieldPawnId = nil
+local movePreviewDraws = {} -- { { loc = Point, anims = { ... } }, ... }
+local lastMovePreviewHighlight = nil
 
 -- Pathing
 	local scriptPath = mod_loader.mods[modApi.currentMod].scriptPath
@@ -18,6 +20,8 @@ local currentHoveredShieldPawnId = nil
 	local previewer = require(scriptPath.."libs/weaponPreview")
 	require(path .."absorbShieldAssets")
 	local suppressDialog = require(scriptPath .."libs/suppressDialog")
+	local weaponArmed = require(scriptPath.."libs/weaponArmed")
+	local MovePreview = require(scriptPath.."libs/MovePreview")
 
 --Trait Logic (Second is deprecated, check absorbShieldIcon.lua)
 	trait:add({
@@ -30,46 +34,19 @@ local currentHoveredShieldPawnId = nil
 		--icon_offset = Point(-13.4, 7),
 		desc = {
 			"Partial A. Shield",
-			"Attack to fully activate, regardless of damage. Does not block damage or effects, but stores damage done.\nOverwritten by normal Energy Shields."
+			"Attack to fully activate, regardless of damage. Does not block damage or effects, but stores damage taken.\nOverwritten by normal Energy Shields."
 		}
-	})--[[
-	trait:add({
-		func = function(self, pawn, loc)
-			local shieldType = AbsorbShield:getShield(pawn:GetId())
-			return shieldType == 3
-		end,
-		icon = iconPath.."icon_shieldabsorb.png",
-		--icon_glow = iconPath.."icon_shieldabsorb_glow.png",
-		icon_offset = Point(-13.4, 7),
+	})
+	--[[
 		desc = {
 			"Absorbent Shield",
-			"Blocks damage and negative effects. When removed, deals its stored damage to this unit. Healing reduces stored damage; if it reaches 0, reverts to a standard Shield next turn."
-		}
-	}) ]]
+			"Blocks damage and negative effects. When removed, deals its stored damage to this unit. Healing reduces stored damage; if it reaches 0, reverts to a standard Shield next turn."}
+	]]
 
--- Clear CustomAnim animations for a pawn
-local function ClearShieldAnimations(pawnId)
-	-- partial layer animations
-	CustomAnim:rem(pawnId, "AbsorbShield_Back_Partial")
-	CustomAnim:rem(pawnId, "AbsorbShield_Front_Partial")
-	CustomAnim:rem(pawnId, "AbsorbShield2_Back_Partial")
-	CustomAnim:rem(pawnId, "AbsorbShield2_Front_Partial")
-	
-	-- full layer animations
-	CustomAnim:rem(pawnId, "AbsorbShield_Front")
-	CustomAnim:rem(pawnId, "AbsorbShield_Back")
-	CustomAnim:rem(pawnId, "AbsorbShield2_Front")
-	CustomAnim:rem(pawnId, "AbsorbShield2_Back")
-
-	-- damage numbers (0 to 18)
-	for i = 0, 18 do
-		CustomAnim:rem(pawnId, "StoredDamageNumber_"..i)
-	end
-	CustomAnim:rem(pawnId, "StoredDamage_x2")
-	CustomAnim:rem(pawnId, "StoredDamage_Dash")
-end
-
-local function GetShieldPrefix(pawn)
+-- Helper functions
+local function GetShieldPrefix(pawn)-- Function that checks what type of animations should be displayed on this unit
+	--, has support for regular units, Big Shield (usually flying) units, train like units, and dam like units
+	-- I should add support for 4 tiled units
 	if not pawn then return "AbsorbShield" end
 	
 	local pawnType = _G[pawn:GetType()]
@@ -93,21 +70,22 @@ local function GetShieldPrefix(pawn)
 	return "AbsorbShield"
 end
 
-function AbsorbShield_Register(pawnId, ignoreNextDamage, state, amount, shieldEffect)
+function AbsorbShield_RegisterPawn(pawnId, ignoreNextDamage, state, amount, shieldEffect)
 	GAME.as_Active = GAME.as_Active or {}
-	
+
 	GAME.as_Active[pawnId] = {
-		state			 = state or "partial",
-		damage			 = amount or 0,
+		state            = state or "partial",
+		damage           = amount or 0,
 		ignoreNextDamage = ignoreNextDamage or false,
-		effect			 = shieldEffect or nil,
-		pendingTrigger	 = false,
-		pinged			 = false
+		effect           = shieldEffect or nil,
+		pendingTrigger   = false,
+		pinged           = false,
+		visualReady      = true,
 	}
 	if state == "shielded" then
 		modApi:runLater(function()
 			local pawn = Board:GetPawn(pawnId)
-			if pawn then
+			if pawn and GAME.as_Active and GAME.as_Active[pawnId] then
 				pawn:SetShield(true)
 			end
 		end)
@@ -170,6 +148,15 @@ function AbsorbShield:getShield(pawnId)
 	return 0, nil
 end
 
+function AbsorbShield:IsAbsorbantShield(pawnId)
+	local shieldType, data = self:getShield(pawnId)
+	if shieldType == 2 or shieldType == 3 then
+		return true, data
+	end
+	
+	return false, nil
+end
+
 function AbsorbShield:GetStoredDamage(pawnId)
 	local shieldType, data = self:getShield(pawnId)
 	if shieldType == 3 and data then
@@ -179,157 +166,363 @@ function AbsorbShield:GetStoredDamage(pawnId)
 end
 
 function AbsorbShield:ModifyStoredDamage(pawnId, amount)
-	local shieldType, data = self:getShield(pawnId)
-	if (shieldType == 2 or shieldType == 3) and data then
+	local shieldType, data = AbsorbShield:IsAbsorbantShield(pawnId)
+	
+	if shieldType and data then
 		data.damage = data.damage + amount
 	end
 end
 
-local function OnUpdate(mission)
-	if not (GAME and mission) then return end
-	GAME.as_Active = GAME.as_Active or {}
+function AbsorbShield:GetEffect(pawnId)
+	local shieldType, data = self:getShield(pawnId)
+	if AbsorbShield:IsAbsorbantShield(pawnId) and data then
+		return data.effect
+	end
+	return nil
+end
 
-	local busy = Board:GetBusyState() > 0
-	if busy then return end 
+function AbsorbShield:SetEffect(pawnId, shieldEffect)
+	local _, data = self:getShield(pawnId)
+	if not data then return end
+
+	data.effect = shieldEffect or nil
+end
+
+-- Start of shield behavior logic
+local activeShieldAnims = {}
+
+local function SetPawnAnim(pawnId, animName, enabled)
+	if not pawnId or not animName then return end
+	if not ANIMS[animName] then return end
+
+	activeShieldAnims[pawnId] = activeShieldAnims[pawnId] or {}
+	if enabled then
+		activeShieldAnims[pawnId][animName] = true
+	else
+		activeShieldAnims[pawnId][animName] = nil
+	end
+end
+
+local function RemoveMatchingPawnAnims(pawnId, filterFn)
+	local overlays = activeShieldAnims[pawnId]
+	if not overlays then return end
+
+	if not filterFn then
+		activeShieldAnims[pawnId] = nil
+		return
+	end
+
+	for animName in pairs(overlays) do
+		if filterFn(animName) then
+			overlays[animName] = nil
+		end
+	end
+
+	if next(overlays) == nil then
+		activeShieldAnims[pawnId] = nil
+	end
+end
+	
+local function ClearFullShieldAnims(pawnId)
+	RemoveMatchingPawnAnims(pawnId, function(animName)
+		return animName:match("^AbsorbShield")
+			or animName:match("^StoredDamage")
+	end)
+end
+
+local activeShieldEffect = {} -- [pawnId] = animName
+
+local function ClearShieldEffect(id)
+	local current = activeShieldEffect[id]
+	if current then
+		CustomAnim:rem(id, current, "_as_glow")
+		activeShieldEffect[id] = nil
+	end
+end
+
+local function UpdateShieldEffect(id, activeEffect)
+	if not id then return end
+
+	if activeEffect == nil then
+		activeEffect = AbsorbShield:GetEffect(id)
+	end
+
+	local shieldType = AbsorbShield:getShield(id)
+	local desired = nil
+	if shieldType == 3 and type(activeEffect) == "string" and #activeEffect > 1 then
+		local candidate = "AbsorbShield_Glow_" .. activeEffect:sub(2):lower()
+		if ANIMS[candidate] then
+			desired = candidate
+		end
+	end
+
+	local current = activeShieldEffect[id]
+	if current == desired then return end
+
+	ClearShieldEffect(id)
+
+	if desired then
+		CustomAnim:add(id, desired, "_as_glow")
+		activeShieldEffect[id] = desired
+	end
+end
+
+local function SetShieldAnimsForPawn(id, pawn, loc, shieldType, data)
+	local prefix = GetShieldPrefix(pawn)
+
+	ClearFullShieldAnims(id)
+
+	if shieldType == 2 then
+		ClearShieldEffect(id)
+		SetPawnAnim(id, prefix .. "_Back_Partial", true)
+		SetPawnAnim(id, prefix .. "_Front_Partial", true)
+	elseif shieldType == 3 then
+		SetPawnAnim(id, prefix .. "_Front", true)
+		if ANIMS[prefix .. "_Back"] then
+			SetPawnAnim(id, prefix .. "_Back", true)
+		end
+
+		local rawDamage = data and data.damage or 0
+		local displayDamage = math.min(math.abs(math.min(rawDamage, 18)), 18)
+		SetPawnAnim(id, "StoredDamageNumber_" .. displayDamage, true)
+
+		if rawDamage > 0 then
+			if pawn:IsAcid() or Board:IsAcid(loc) then
+				SetPawnAnim(id, "StoredDamage_x2", true)
+			end
+		elseif rawDamage < 0 then
+			SetPawnAnim(id, "StoredDamage_Dash", true)
+		end
+
+		UpdateShieldEffect(id)
+	else
+		ClearShieldEffect(id)
+	end
+end
+
+local function ClearAllPawnAnims(pawnId)
+	ClearFullShieldAnims(pawnId)
+	SetPawnAnim(pawnId, "icon_shieldabsorb_anim", false)
+	SetPawnAnim(pawnId, "icon_shieldabsorb_explode", false)
+end
+
+local function AddPawnShieldAnims(id, loc)
+	local overlays = activeShieldAnims[id]
+	if not overlays then return end
+	if not (loc and Board and Board:IsValid(loc)) then return end
+
+	for animName in pairs(overlays) do
+		if ANIMS[animName] then
+			Board:AddAnimation(loc, animName, ANIM_NO_DELAY)
+		end
+	end
+end
+
+local function IsMoveWeaponArmed(pawn)
+	if not pawn then return false end
+	local armed = pawn:GetArmedWeapon()
+	if armed == "Move" then
+		return true
+	end
+	return weaponArmed and weaponArmed:isWeaponArmed(Move) or false
+end
+
+local movePreviewGraceFrames = 0
+
+local function SamePoint(a, b)
+	return a and b and a.x == b.x and a.y == b.y
+end
+
+local activeMovePreviewPawnId = nil
+
+local function ClearMovePreviewDraws()
+	movePreviewDraws = {}
+	lastMovePreviewHighlight = nil
+	activeMovePreviewPawnId = nil
+	movePreviewGraceFrames = 0
+end
+
+local function GetPawnShieldOverlayAnims(pawnId)
+	local overlays = activeShieldAnims[pawnId]
+	if not overlays then return nil end
+
+	local anims = {}
+	for name in pairs(overlays) do
+		if name:match("^AbsorbShield") or name:match("^StoredDamage") then
+			anims[#anims + 1] = name
+		end
+	end
+	return (#anims > 0) and anims or nil
+end
+
+local function ComputeFallbackMovePreviewDraws(selectedPawn)
+	if not (selectedPawn and Board and Move) then return nil end
+	if not selectedPawn:IsSelected() then return nil end
+
+	local dest = nil
+	if MovePreview and type(MovePreview.destination) == "function" then
+		dest = MovePreview.destination(selectedPawn)
+	end
+
+	if not dest then
+		local hl = Board:GetHighlighted()
+		if hl and Board:IsValid(hl) and hl ~= selectedPawn:GetSpace() then
+			local targets = Move:GetTargetArea(selectedPawn:GetSpace())
+			if targets then
+				for i = 1, targets:size() do
+					if targets:index(i) == hl then
+						dest = hl
+						break
+					end
+				end
+			end
+		end
+	end
+
+	if not dest then return nil end
+
+	local pawnId = selectedPawn:GetId()
+	local anims = GetPawnShieldOverlayAnims(pawnId)
+	if not anims then return nil end
+
+	return {
+		{ loc = Point(dest.x, dest.y), anims = anims }
+	}
+end
+
+local function OnUpdateVisuals(mission)
+	if not (mission and Board) then return end
+	if not (GAME and GAME.as_Active) then
+		for id in pairs(activeShieldAnims) do
+			activeShieldAnims[id] = nil
+		end
+		for id in pairs(activeShieldEffect) do
+			ClearShieldEffect(id)
+		end
+		return
+	end
+
+	for id in pairs(activeShieldAnims) do
+		local pawn = Board:GetPawn(id)
+		if not GAME.as_Active[id] or not pawn then
+			activeShieldAnims[id] = nil
+			ClearShieldEffect(id)
+		end
+	end
 
 	for id, data in pairs(GAME.as_Active) do
 		local pawn = Board:GetPawn(id)
-		
 		if not pawn then
-			if data and data.state == "shielded" and data.damage ~= 0 then
-				local lastKnownLoc = Point(data.x or 0, data.y or 0)
-				ReleaseStoredDamage(id, data, lastKnownLoc)
-			else
-				AbsorbShield:Remove(id, false)
-			end
+			activeShieldAnims[id] = nil
+			ClearShieldEffect(id)
 		else
-			trait:update(pawn:GetSpace())
 			local loc = pawn:GetSpace()
-			local shieldType, _ = AbsorbShield:getShield(id)
+			local shieldType = AbsorbShield:getShield(id)
 
-			if shieldType == 0 then
-				AbsorbShield:Remove(id, false)
+			if shieldType == 0 or (data and data.visualReady == false) then
+				activeShieldAnims[id] = nil
+				ClearShieldEffect(id)
 			else
-				data.x = loc.x
-				data.y = loc.y
+				if data then
+					data.x = loc.x
+					data.y = loc.y
+				end
+				SetShieldAnimsForPawn(id, pawn, loc, shieldType, data)
+				AddPawnShieldAnims(id, loc)
+			end
+		end
+	end
+	
+	local selectedPawn = Board:GetSelectedPawn()
+	local isMoveArmed = IsMoveWeaponArmed(selectedPawn)
 
-				if shieldType == 2 then -- Partial Absorbent Shield
-					trait:update(pawn:GetSpace())
-					local prefix = GetShieldPrefix(pawn)
+	if Board:GetBusyState() > 0 or not selectedPawn or not isMoveArmed then
+		ClearMovePreviewDraws()
+	else
+		local fallbackDraws = ComputeFallbackMovePreviewDraws(selectedPawn)
+		if fallbackDraws then
+			movePreviewDraws = fallbackDraws
+		elseif #movePreviewDraws > 0 and movePreviewGraceFrames > 0 then
+			movePreviewGraceFrames = movePreviewGraceFrames - 1
+		else
+			ClearMovePreviewDraws()
+		end
+	end
+
+	for _, entry in ipairs(movePreviewDraws) do
+		for _, animName in ipairs(entry.anims) do
+			if ANIMS[animName] then
+				Board:AddAnimation(entry.loc, animName, ANIM_NO_DELAY)
+			end
+		end
+	end
+end
+
+local function OnUpdateEffects(mission)
+	if not (GAME and mission and Board and GAME.as_Active) then return end
+	if Board:GetBusyState() > 0 then return end
+
+	for id, data in pairs(GAME.as_Active) do
+		if data then
+			local pawn = Board:GetPawn(id)
+			if not pawn then
+				if data.state == "shielded" and (data.damage or 0) ~= 0 then
+					ReleaseStoredDamage(id, data, Point(data.x or 0, data.y or 0))
+				else
+					AbsorbShield:Remove(id, false)
+				end
+			else
+				local loc = pawn:GetSpace()
+				local shieldType = AbsorbShield:getShield(id)
+
+				if shieldType == 0 then
+					AbsorbShield:Remove(id, false)
+				elseif shieldType == 2 then
+					if data.visualReady == false then
+						data.visualReady = true
+					end
 					if not data.pinged then
 						Board:Ping(loc, GL_Color(227, 100, 210))
 						data.pinged = true
-
-						CustomAnim:add(id, prefix .. "_Back_Partial", nil)
-						CustomAnim:add(id, prefix .. "_Front_Partial")
+						trait:update(loc)
 					end
 
 					if data.pendingTrigger then
-						trait:update(pawn:GetSpace())
+						local prefix = GetShieldPrefix(pawn)
 						data.pendingTrigger = false
 						data.state = "shielded"
-						data.damage = data.damage or 0 
-						ClearShieldAnimations(id)
+						data.damage = data.damage or 0
+
+						ClearFullShieldAnims(id)
+
 						local shield = SpaceDamage(loc)
 						shield.iShield = 1
 						Board:DamageSpace(shield)
+						trait:update(loc)
 
-						if not CustomAnim:get(id, prefix .. "_Front") and
-						not CustomAnim:get(id, prefix .. "_Back") then
-							CustomAnim:add(id, prefix .. "_Front", nil)
-							CustomAnim:add(id, prefix .. "_Back")
-						end
-						local Damage = math.min(data.damage, 18)
-						local displayDamage = math.abs(Damage)
-						if not CustomAnim:get(id, "StoredDamageNumber_"..displayDamage) then
-							CustomAnim:add(id, "StoredDamageNumber_"..displayDamage)
-						end
-
-						local activeEffect = AbsorbShield:GetEffect(id)
-						if activeEffect and type(activeEffect) == "string" then
-							local animName = activeEffect:sub(2):lower()
-							modApi:runLater(function()
-								if Board:GetPawn(id) then
-									CustomAnim:add(id, "AbsorbShield_Glow_"..animName)
-								end
-							end)
-						end
-
-						if Damage > 0 then
-							if pawn:IsAcid() or Board:IsAcid(loc) then
-								if not CustomAnim:get(id, "StoredDamage_x2") then
-									CustomAnim:add(id, "StoredDamage_x2")
-								end
-							else
-								CustomAnim:rem(id, "StoredDamage_x2")
-							end
-						elseif Damage < 0 then
-							if not CustomAnim:get(id, "StoredDamage_Dash") then
-    							CustomAnim:add(id, "StoredDamage_Dash")
-    						end
-						else
-							CustomAnim:rem(id, "StoredDamage_Dash")
-						end
-						data.currentUIDamage = displayDamage
+						SetShieldAnimsForPawn(id, pawn, loc, 3, data)
 					end
-				elseif shieldType == 3 then -- Full Absorbent Shield
-					if data.resolving then return end
-					local prefix = GetShieldPrefix(pawn)
-
-					if not pawn:IsShield() then
+				elseif shieldType == 3 then
+					if data.visualReady == false then
+						data.visualReady = true
+					end
+					if not data.resolving and not pawn:IsShield() then
 						data.resolving = true
-
-						local currentLoc = pawn:GetSpace()
-						local currentId = id
-						local currentData = data
-
+						local currentLoc = loc
 						modApi:runLater(function()
-							ReleaseStoredDamage(currentId, currentData, currentLoc)
+							ReleaseStoredDamage(id, data, currentLoc)
+							ClearShieldEffect(id)
 						end)
-					else
-						if not CustomAnim:get(id, prefix .. "_Front") then
-							CustomAnim:add(id, prefix .. "_Front", nil)
-							if ANIMS[prefix .. "_Back"] then CustomAnim:add(id, prefix .. "_Back") end
-						end
-
-						local Damage = math.min(data.damage, 18)
-						local displayDamage = math.abs(Damage)
-						if data.currentUIDamage ~= displayDamage then
-							CustomAnim:rem(id, "StoredDamageNumber_"..tostring(data.currentUIDamage or 0))
-							CustomAnim:add(id, "StoredDamageNumber_"..displayDamage)
-							data.currentUIDamage = displayDamage
-						end
-
-						local activeEffect = AbsorbShield:GetEffect(id)
-						if activeEffect and type(activeEffect) == "string" then
-							local animName = activeEffect:sub(2):lower()
-							if not CustomAnim:get(id, "AbsorbShield_Glow_"..animName) then
-								CustomAnim:add(id, "AbsorbShield_Glow_"..animName)
-							end
-						end
-						if Damage > 0 then
-							if pawn:IsAcid() or Board:IsAcid(loc) then
-								if not CustomAnim:get(id, "StoredDamage_x2") then
-									CustomAnim:add(id, "StoredDamage_x2")
-								end
-							else
-								CustomAnim:rem(id, "StoredDamage_x2")
-							end
-						elseif Damage < 0 then
-							if not CustomAnim:get(id, "StoredDamage_Dash") then
-								CustomAnim:add(id, "StoredDamage_Dash")
-							end
-						else
-							CustomAnim:rem(id, "StoredDamage_Dash")
-						end
 					end
 				end
 			end
 		end
 	end
 end
+-- End of shield behavior logic
 
-local function isZoltan(p)
+-- Applying Shields
+local function isZoltan(p)-- I think it'd be fun if Mafan should be immune to absorbent shields
 	if not Board:IsPawnSpace(p) then return false end
 	local pawn = Board:GetPawn(p)
 	if pawn and pawn:IsAbility("Zoltan_Skill") then
@@ -372,7 +565,7 @@ function AbsorbShield:AddPreview(damage, options)
 	end
 end
 
-function AbsorbShield:Apply(effect, point, options)
+function AbsorbShield:Apply(effect, point, options, delay)
 	if not Board:IsPawnSpace(point) or not self:CanApply(point) then return end
 
 	local pawn = Board:GetPawn(point)
@@ -393,7 +586,7 @@ function AbsorbShield:Apply(effect, point, options)
 		effect:AddScript(string.format("Board:AddAnimation(%s, '%s', ANIM_NO_DELAY)", point:GetString(), "AbsorbShield_Back" .. dummyState .. "_dummy"))
 	else
 		effect:AddScript(string.format(
-			"AbsorbShield_Register(%d, %s, '%s', %d, %s)",
+			"AbsorbShield_RegisterPawn(%d, %s, '%s', %d, %s)",
 			pawnId,
 			tostring(ignoreNextDamage),
 			state,
@@ -416,6 +609,7 @@ function AbsorbShield:PreviewAndApply(effect, damage, options)
 	end
 end
 
+--Removing Shields
 function AbsorbShield:CanRemove(p)
 	if not Board:IsPawnSpace(p) then return false end
 
@@ -431,7 +625,7 @@ function AbsorbShield:Remove(pawnId, shieldVanilla)
 
 	suppressDialog:AddPawnEvent(pawnId, "Mech_ShieldDown")
 
-	ClearShieldAnimations(pawnId)
+	ClearAllPawnAnims(pawnId)
 	if GAME and GAME.as_Active then
 		GAME.as_Active[pawnId] = nil
 	end
@@ -446,13 +640,13 @@ function AbsorbShield:Remove(pawnId, shieldVanilla)
 	end)
 end
 
-function AbsorbShield_Remove(pawnId, shieldVanilla)
+function AbsorbShield_RemoveByScript(pawnId, shieldVanilla)
 	modApi:runLater(function()
 		AbsorbShield:Remove(pawnId, shieldVanilla)
 	end)
 end
 
-function AbsorbShield:AddPreviewRemove(damage, shieldVanilla)
+function AbsorbShield:AddRemovePreview(damage, shieldVanilla)
 	local p = damage.loc
 	shieldVanilla = shieldVanilla or false
 	
@@ -516,42 +710,17 @@ function AbsorbShield:EasyRemove(effect, point, shieldVanilla)
 	end
 	if pawnId then
 		effect:AddScript(string.format("Board:Ping(%s, GL_Color(161, 34, 70))", point:GetString()))
-		effect:AddScript(string.format("AbsorbShield_Remove(%d, %s)", pawnId, tostring(shieldVanilla)))
+		effect:AddScript(string.format("AbsorbShield_RemoveByScript(%d, %s)", pawnId, tostring(shieldVanilla)))
 	end
 end
 
 function AbsorbShield:PreviewAndRemove(effect, damage, shieldVanilla)
 	if damage then
-		self:AddPreviewRemove(damage, shieldVanilla)
+		self:AddRemovePreview(damage, shieldVanilla)
 	end
 
 	if effect and damage then
 		self:EasyRemove(effect, damage.loc, shieldVanilla)
-	end
-end
-
-function AbsorbShield:GetEffect(pawnId)
-	local shieldType, data = self:getShield(pawnId)
-	if (shieldType == 2 or shieldType == 3) and data then
-		return data.effect
-	end
-	return nil
-end
-
-function AbsorbShield:SetEffect(pawnId, shieldEffect)
-	local shieldType, data = self:getShield(pawnId)
-	if not data then return end
-
-	local oldEffect = self:GetEffect(pawnId)
-	if type(oldEffect) == "string" then
-		CustomAnim:rem(pawnId, "AbsorbShield_Glow_" .. oldEffect:sub(2):lower())
-	end
-
-	data.effect = shieldEffect or nil
-
-	if shieldType == 3 and type(shieldEffect) == "string"
-	and not CustomAnim:get(pawnId, "AbsorbShield_Glow_" .. shieldEffect:sub(2):lower()) then
-		CustomAnim:add(pawnId, "AbsorbShield_Glow_" .. shieldEffect:sub(2):lower())
 	end
 end
 
@@ -643,21 +812,23 @@ local function EVENT_onModsLoaded()
 		end
 	end)
 
-	modApi:addMissionUpdateHook(OnUpdate)
+	modApi:addMissionUpdateHook(OnUpdateVisuals)
+	modApi:addMissionUpdateHook(OnUpdateEffects)
 
 	modapiext:addPawnIsShieldedHook(function(mission, pawn, isShield)
 		if not (pawn and mission) then return end
 		local id = pawn:GetId()
 
 		local shieldType, data = AbsorbShield:getShield(id)
+		
 		--Remove partial absorbent shield in favor of regular energy shield
 		if shieldType == 2 and isShield then
 			AbsorbShield:Remove(id, false)
 			shieldType = 0
 			data = nil
 		end
-
-		local isAbsorbShielded = (shieldType == 2 or shieldType == 3)
+		
+		local IsAbsorbantShield = AbsorbShield:IsAbsorbantShield(id)
 		if shieldType == 0 or shieldType == 1 then
 			processedUnits[id] = nil
 			return
@@ -666,10 +837,10 @@ local function EVENT_onModsLoaded()
 			return
 		end
 		processedUnits[id] = shieldType
-		AbsorbShield.events.onPawnIsAbsorbShielded:dispatch(
+		AbsorbShield.events.onPawnIsAbsorbantShield:dispatch(
 			mission,
 			pawn,
-			isAbsorbShielded,
+			IsAbsorbantShield,
 			shieldType,
 			data
 		)
@@ -717,14 +888,11 @@ local function EVENT_onModsLoaded()
 			end
 			GAME.as_Active = {}
 			processedUnits = {}
+			movePreviewDraws = {}
 		end
 	end
 
-	modApi:addMissionStartHook(clear)
-	modApi:addMissionEndHook(clear)
-	modApi:addTestMechEnteredHook(clear)
-
-	local function ShowShieldPreview()
+ 	--[[local function ShowShieldPreview()
 		local targetedPoint = Board:GetHighlighted()
 		if not targetedPoint or not Board:IsPawnSpace(targetedPoint) then return end
 
@@ -735,13 +903,11 @@ local function EVENT_onModsLoaded()
 		if shieldType > 1 then
 			currentHoveredShieldPawnId = id
 			if shieldType == 2 then -- Partial Absorbent Shield
-				if not CustomAnim:get(id, "icon_shieldabsorb_anim") then
-					CustomAnim:add(id, "icon_shieldabsorb_anim")
-				end
+				SetPawnAnim(id, "icon_shieldabsorb_explode", false)
+				SetPawnAnim(id, "icon_shieldabsorb_anim", true)
 			elseif shieldType == 3 then -- Full Absorbent Shield
-				if not CustomAnim:get(id, "icon_shieldabsorb_explode") then
-					CustomAnim:add(id, "icon_shieldabsorb_explode")
-				end
+				SetPawnAnim(id, "icon_shieldabsorb_anim", false)
+				SetPawnAnim(id, "icon_shieldabsorb_explode", true)
 			end
 		else
 			currentHoveredShieldPawnId = nil
@@ -750,8 +916,8 @@ local function EVENT_onModsLoaded()
 
 	local function HideShieldPreview()
 		if currentHoveredShieldPawnId then
-			CustomAnim:rem(currentHoveredShieldPawnId, "icon_shieldabsorb_anim")
-			CustomAnim:rem(currentHoveredShieldPawnId, "icon_shieldabsorb_explode")
+			SetPawnAnim(currentHoveredShieldPawnId, "icon_shieldabsorb_anim", false)
+			SetPawnAnim(currentHoveredShieldPawnId, "icon_shieldabsorb_explode", false)
 			currentHoveredShieldPawnId = nil
 		end
 	end
@@ -759,23 +925,24 @@ local function EVENT_onModsLoaded()
 	previewer.events.onSkillEffectShown:subscribe(ShowShieldPreview)
 	previewer.events.onSkillEffectHidden:subscribe(HideShieldPreview)
 	previewer.events.onFinalEffectShown:subscribe(ShowShieldPreview)
-	previewer.events.onFinalEffectHidden:subscribe(HideShieldPreview)
+	previewer.events.onFinalEffectHidden:subscribe(HideShieldPreview) ]]
+	
 	modapiext:addResetTurnHook(function(mission) processedUnits = {} end)
 	modApi.events.onMissionChanged:subscribe(function(mission)
 		if not mission then processedUnits = {} end
 	end)
---[[
+	--[[
 	--THIS EVENT ALLOWS YOU TO CHECK WHEN A PARTIAL SHIELD IS MADE, AND WHAT TYPE
-	AbsorbShield.events.onPawnIsAbsorbShielded:subscribe(function(mission, pawn, isAbsorbShielded, shieldType, data)
+	AbsorbShield.events.onPawnIsAbsorbantShield:subscribe(function(mission, pawn, IsAbsorbantShield, shieldType, data)
 		local id = pawn:GetId()
 		
-		if isAbsorbShielded and shieldType == 3 then
+		if IsAbsorbantShield and shieldType == 3 then
 			LOG(pawn:GetMechName() .. " gained a Full Absorbent Shield holding " .. tostring(data.damage or 0) .. " damage!")
 		elseif shieldType == 0 then
 			LOG(pawn:GetMechName() .. " no longer has an Absorbent Shield.")
 		end
 	end)
-]]
+	]]
 	modapiext:addPawnSelectedHook(function(mission, pawn)
 		if not (pawn and sdlext.isShiftDown()) then
 			return
@@ -817,8 +984,72 @@ local function EVENT_onModsLoaded()
 		Global_Texts["AbsorbShield_Text"] = nil
 	end)
 
+	local function OnMovePreviewBuild(mission, pawn, weaponId, p1, p2, skillEffect)
+		if weaponId ~= "Move" then
+			return
+		end
+
+		if not (Board and skillEffect and skillEffect.effect) or Board:IsTipImage() then
+			ClearMovePreviewDraws()
+			return
+		end
+
+		local nextDraws = {}
+		local moveCount = 0
+
+		for i = 1, skillEffect.effect:size() do
+			local d = skillEffect.effect:index(i)
+			if d and d:IsMovement() and d:GetMoveType() ~= 3 then
+				moveCount = moveCount + 1
+				local start, endpoint = d:MoveStart(), d:MoveEnd()
+				local movePawn = (start and Board:IsValid(start) and Board:GetPawn(start)) or pawn
+				local movePawnId = movePawn and movePawn:GetId()
+				local activeData = movePawnId and GAME and GAME.as_Active and GAME.as_Active[movePawnId]
+				local overlays = movePawnId and activeShieldAnims[movePawnId]
+
+				if activeData and overlays and endpoint and Board:IsValid(endpoint) and endpoint ~= start then
+					local anims = {}
+					for name in pairs(overlays) do
+						if name:match("^AbsorbShield") or name:match("^StoredDamage") then
+							anims[#anims + 1] = name
+						end
+					end
+					if #anims > 0 then
+						nextDraws[#nextDraws + 1] = {
+							loc = Point(endpoint.x, endpoint.y),
+							anims = anims,
+						}
+					end
+				end
+			end
+		end
+
+		movePreviewDraws = nextDraws
+		lastMovePreviewHighlight = (p2 and Board:IsValid(p2)) and Point(p2.x, p2.y) or nil
+		movePreviewGraceFrames = 0
+	end
+
+	modapiext:addSkillBuildHook(OnMovePreviewBuild)
+	modapiext:addFinalEffectBuildHook(function(mission, pawn, weaponId, p1, p2, p3, skillEffect)
+		OnMovePreviewBuild(mission, pawn, weaponId, p1, p2, skillEffect)
+	end)
+
+	if previewer and previewer.events then
+		previewer.events.onSkillEffectHidden:subscribe(function()
+			ClearMovePreviewDraws()
+		end)
+		previewer.events.onFinalEffectHidden:subscribe(function()
+			ClearMovePreviewDraws()
+		end)
+	end
+	modApi:addMissionStartHook(clear)
+	modApi:addMissionEndHook(clear)
+	modApi:addTestMechEnteredHook(clear)
 end
 
+weaponArmed.events.onWeaponUnarmed:subscribe(function(skill, pawnId)
+	ClearMovePreviewDraws()
+end)
 
 modApi.events.onModsLoaded:subscribe(EVENT_onModsLoaded)
 

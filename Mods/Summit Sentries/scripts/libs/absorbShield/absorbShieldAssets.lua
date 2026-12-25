@@ -51,11 +51,11 @@
         modApi:appendAsset("img/combat/shieldabsorbtrain_back.png", readPath.."shieldabsorbtrain_back.png")
         modApi:appendAsset("img/combat/shieldabsorbtrain_front.png", readPath.."shieldabsorbtrain_front.png")
     -- Damage sprites
-        for i = 0, 18 do
-            modApi:appendAsset("img/combat/icons/damage_" .. i .. ".png", iconPath.."damage_" .. i .. ".png")
-        end
+        --for i = 0, 18 do
+        --    modApi:appendAsset("img/combat/icons/damage_" .. i .. ".png", iconPath.."damage_" .. i .. ".png")
+        --end
         modApi:appendAsset("img/combat/icons/damagedoubled.png", iconPath.."damagedoubled.png")
-        modApi:appendAsset("img/combat/icons/damage_dash.png", iconPath.."damage_dash.png")
+        modApi:copyAsset("img/combat/icons/damage_dash.png","img/combat/icons/damage_dash.png")
 
     -- Animation Registrations
         --Shield anims (partial)
@@ -128,7 +128,7 @@
                 ANIMS["StoredDamageNumber_"..i] = Animation:new{
                     Image = "combat/icons/damage_"..i..".png" ,
                     NumFrames = 1, Loop = false, PosX = -9,
-                    PosY = -4, Time = 0, Layer = LAYER_FRONT
+                    PosY = -4, Time = 0, Layer = LAYER_SKY
                 }
             end
             ANIMS.StoredDamage_x2 = ANIMS.StoredDamageNumber_0:new{
@@ -137,7 +137,7 @@
             ANIMS.StoredDamage_Dash = Animation:new{
                 Image = "combat/icons/damage_dash.png",
                 NumFrames = 1, Loop = false, PosX = -19,
-                PosY = -4, Time = 0, Layer = LAYER_FRONT
+                PosY = -4, Time = 0, Layer = LAYER_SKY
             }
         -- Icon-Animations for shields
             ANIMS.icon_shieldabsorb_dummy = Animation:new{

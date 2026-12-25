@@ -83,7 +83,7 @@ function Nico_SS_BendLaser:AddLaser(ret,point,direction,forced_end, baseDamage)
 			ret:AddProjectile(start,dam,self.LaserArt,FULL_DELAY)
 			break
 		else
-			ret:AddDamage(dam)   --JUSTIN TEST
+			ret:AddDamage(dam)
 		end
 
 		damage = damage - 1
@@ -234,49 +234,70 @@ Nico_SS_Pullmech = 	Science_Pullmech:new{
 	--UpgradeList = { "Shield Ally",  "Acid Enemy"  }
 }
 		
-function Nico_SS_Pullmech:GetSkillEffect(p1,p2)
+function Nico_SS_Pullmech:GetSkillEffect(p1, p2)
 	local ret = SkillEffect()
 	local direction = GetDirection(p2 - p1)
 	local pawn = Board:GetPawn(p1)
-	local selfShield = AbsorbShield:getShield(pawn:GetId())
-	local target = GetProjectileEnd(p1,p2)
+	local pawnId = pawn and pawn:GetId()
+	local selfShield = pawnId and AbsorbShield:getShield(pawnId) or 0
+	local target = GetProjectileEnd(p1, p2)
 	local damage = SpaceDamage(target, self.Damage, GetDirection(p1 - p2))
-	--damage.sScript = string.format("Board:Ping(%s, GL_Color(161, 34, 70))", damage.loc:GetString())
 
-	ret:AddProjectile(damage,"effects/shot_SS_Pull", NO_DELAY)
+	ret:AddProjectile(damage, "effects/shot_SS_Pull", NO_DELAY)
 
 	local temp = p1
-	while temp ~= target do 
+	while temp ~= target do
 		ret:AddDelay(0.05)
-		ret:AddBounce(temp,-1)
+		ret:AddBounce(temp, -1)
 		temp = temp + DIR_VECTORS[direction]
 	end
-	ret:AddDelay(.1)
+	ret:AddDelay(0.1)
 
 	local targetPawn = Board:GetPawn(target)
-	if targetPawn then
-		local shieldType, data = AbsorbShield:getShield(targetPawn:GetId())
-		local targetId = targetPawn:GetId()
-		AbsorbShield:PreviewAndRemove(ret, damage, true)
+	local isStructure = Board:IsBuilding(target) or Board:GetTerrain(target) == TERRAIN_MOUNTAIN
+	local userShield = SpaceDamage(p1)
+	local appliedAbsorb = false
 
-		local userShield = SpaceDamage(p1)
-		if (shieldType == 2 or shieldType == 3) and selfShield == 0 then
-			local options = {
-				state = (shieldType == 2) and "partial" or "shielded",
-				amount = data.damage,
-				shieldEffect = data.effect
-			}
-			AbsorbShield:PreviewAndApply(ret, userShield, options)
-			if shieldType == 3 then 
-				userShield.sScript = string.format("Board:Ping(%s, GL_Color(227, 100, 210))", userShield.loc:GetString())
+	if targetPawn then
+		local targetId = targetPawn:GetId()
+		local shieldType, data = AbsorbShield:getShield(targetId)
+
+		if shieldType == 2 or shieldType == 3 then
+			AbsorbShield:PreviewAndRemove(ret, damage, true)
+
+			if targetId ~= pawnId and selfShield == 0 and data then
+				local options = {
+					state = (shieldType == 2) and "partial" or "shielded",
+					amount = data.damage or 0,
+					shieldEffect = data.effect,
+				}
+				AbsorbShield:PreviewAndApply(ret, userShield, options)
+				appliedAbsorb = true
+				if shieldType == 3 then
+					ret:AddScript(string.format("Board:Ping(%s, GL_Color(227, 100, 210))", p1:GetString()))
+				end
 			end
-		elseif shieldType == 1 and (selfShield == 0 or selfShield == 2) then
-			userShield.iShield = 1
-			if Board:IsTipImage() then
-				ret:AddScript(string.format("Board:GetPawn(%s):SetShield(false)", targetPawn:GetId()))
+		elseif shieldType == 1 then
+			AbsorbShield:PreviewAndRemove(ret, damage, true)
+			if targetId ~= pawnId and (selfShield == 0 or selfShield == 2) then
+				userShield.iShield = 1
+				if Board:IsTipImage() then
+					ret:AddScript(string.format("Board:GetPawn(%d):SetShield(false)", targetId))
+				end
 			end
-			ret:AddDamage(userShield)
 		end
+	elseif isStructure and Board:IsShield(target) then
+		local dummy = SpaceDamage(target)
+		dummy.sImageMark = "combat/icons/icon_shieldabsorb_glow_rem_full.png"
+		ret:AddScript(string.format("Board:SetShield(%s, false)", target:GetString()))
+		ret:AddDamage(dummy)
+		if selfShield == 0 or selfShield == 2 then
+			userShield.iShield = 1
+		end
+	end
+
+	if not appliedAbsorb then
+		ret:AddDamage(userShield)
 	end
 
 	return ret
@@ -310,7 +331,7 @@ function Nico_SS_ChargeMech:GetSkillEffect(p1,p2)
 	
 	local pawnId = nil
 	if Board:IsPawnSpace(p1) then pawnId = Board:GetPawn(p1):GetId() end
-	local amount = AbsorbShield:getShield(pawnId) >= 1 and 1 or 0
+	local amount = AbsorbShield:IsAbsorbantShield(pawnId) and 1 or 0
 	local sDamAmount = self.SelfDamage + amount
 
 	local doDamage = true
@@ -477,10 +498,12 @@ function Nico_SS_ShieldMech:GetSkillEffect(p1, p2)
 end
 
 Nico_SS_ShieldMech_A = Nico_SS_ShieldMech:new{
+	UpgradeDescription = "Increases uses per battle by 1.",
 	Limited = 3,
 }
 Nico_SS_ShieldMech_B = Nico_SS_ShieldMech:new{
 	WideArea = true,
+	UpgradeDescription = "Shields 3 additional tiles.",
 }
 Nico_SS_ShieldMech_AB = Nico_SS_ShieldMech_A:new{
 	WideArea = true
